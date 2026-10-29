@@ -1,0 +1,9 @@
+bin/
+obj/
+/packages/
+riderModule.iml
+/_ReSharper.Caches/
+SliceVisualizer3D.sln.DotSettings.user
+.nuget/
+.dotnet/
+.idea
