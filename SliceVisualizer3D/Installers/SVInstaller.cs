@@ -43,7 +43,15 @@ internal class SVInstaller : Installer
             return;
         }
         GameNoteController prefab = (GameNoteController) prefabOptional.GetValue(beatmapObjectsInstaller);
-        
+
+        // The wall prefab supplies a translucent material for cut planes. Optional: without it, planes are opaque.
+        FieldInfo? obstacleField = beatmapObjectsType.GetField("_obstaclePrefab", BindingFlags.NonPublic | BindingFlags.Instance);
+        ObstacleController? obstaclePrefab = obstacleField?.GetValue(beatmapObjectsInstaller) as ObstacleController;
+        if (obstaclePrefab == null)
+        {
+            Plugin.Log.Warn("Obstacle prefab not found; cut planes will be opaque");
+        }
+
         // This allows the same instance of PluginConfig to be injected into in any class anywhere in the plugin
         Container.BindInstance(pluginConfig).AsSingle();
 
@@ -53,5 +61,9 @@ internal class SVInstaller : Installer
         Container.BindInterfacesTo<SVGameController>().AsSingle();
         
         Container.BindInstance(prefab).WithId("SVNotePrefab");
+        if (obstaclePrefab != null)
+        {
+            Container.BindInstance(obstaclePrefab).WithId("SVObstaclePrefab");
+        }
     }
 }
