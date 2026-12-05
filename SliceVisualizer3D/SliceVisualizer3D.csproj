@@ -23,7 +23,8 @@
     </ItemGroup>
 
     <ItemGroup>
-        <EmbeddedResource Include="Menu/example.bsml"/>
+        <EmbeddedResource Include="Menu/settings.bsml"/>
+        <EmbeddedResource Include="Menu/gameplay-tab.bsml"/>
     </ItemGroup>
 
     <ItemGroup>

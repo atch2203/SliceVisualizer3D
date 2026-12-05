@@ -25,8 +25,11 @@ internal class Plugin
         // Creates an instance of PluginConfig used by IPA to load and store config values
         var pluginConfig = ipaConfig.Generated<PluginConfig>();
 
-        // Instructs SiraUtil to use this installer during Beat Saber's initialization
-        // The PluginConfig is used as a constructor parameter for AppInstaller, so pass it to zenjector.Install()
+        // Binds the PluginConfig app-wide, so the settings menu and the gameplay code share the same instance
+        zenjector.Install(Location.App, container => container.BindInstance(pluginConfig).AsSingle());
+
+        // Instructs SiraUtil to use this installer when a standard map starts
+        // The PluginConfig is used as a constructor parameter for SVInstaller, so pass it to zenjector.Install()
         zenjector.Install<SVInstaller>(Location.StandardPlayer, pluginConfig);
 
         // Instructs SiraUtil to use this installer when the main menu initializes

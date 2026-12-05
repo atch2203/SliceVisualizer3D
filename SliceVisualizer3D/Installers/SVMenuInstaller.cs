@@ -17,7 +17,8 @@ internal class SVMenuInstaller : Installer
         // Is the same as:
         Container.BindInterfacesTo<SettingsMenuManager>().AsSingle();
 
-        // This will create a single instance of ExampleSettingsMenu, and lets it be injected into other types
-        Container.Bind<ExampleSettingsMenu>().AsSingle();
+        // Single instances of the two UI hosts, so they can be injected into SettingsMenuManager
+        Container.Bind<SettingsMenu>().AsSingle();
+        Container.Bind<GameplayTab>().AsSingle();
     }
 }

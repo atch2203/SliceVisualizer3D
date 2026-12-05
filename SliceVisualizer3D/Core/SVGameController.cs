@@ -18,15 +18,16 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
     private readonly GameNoteController _gameNoteController = null!;
     [InjectOptional(Id = "SVObstaclePrefab")]
     private readonly ObstacleController? _obstaclePrefab = null;
+    [Inject]
+    private readonly PluginConfig _config = null!;
+    // The song's clock: stops while the game is paused
+    [Inject]
+    private readonly IAudioTimeSource _audioTimeSource = null!;
 
     private const float DefaultColorAlpha = 1f;
-    // Seconds a cut note stays on display
-    private const float NoteLifetime = 1f;
-    // Display notes' size relative to real notes
-    private const float NoteScale = 0.5f;
-    // Display grid: bottom-left slot (lane 0, layer 0), above and well behind the real note lanes
-    private static readonly Vector3 DisplayOrigin = new Vector3(-0.525f, 2.3f, 6f);
-    private const float SlotSpacing = 0.35f;
+    // The middle of the standard 4 lanes x 3 layers grid, in lane/layer units, so the config's grid center lands there
+    private const float GridMiddleLane = 1.5f;
+    private const float GridMiddleLayer = 1f;
 
     private GameObject _baseCube = null!;
     // The cube's rotation within the whole prefab: faces the player with a down-pointing arrow
@@ -36,15 +37,32 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
     // Our own copy, shared by every cut plane; destroyed on Dispose
     private Material _cutPlaneMaterial = null!;
     private static readonly Color CutPlaneColor = new Color(0f, 1f, 0f, 0.35f);
-    // Our own copy, shared by every plane border and slice outline; destroyed on Dispose
+    // Our own copy, shared by every plane border and slice outline; destroyed on Dispose.
+    // White, so each line's own (vertex) color shows unchanged.
     private Material _cutLineMaterial = null!;
-    private static readonly Color CutLineColor = new Color(0.3f, 1f, 0.3f, 1f);
+    private static readonly Color CutLineColor = Color.white;
+    // Cut distance from the note's center at which Beat Saber's accuracy score reaches 0, in meters
+    private const float MaxCutDistance = 0.3f;
+    private const int MaxAccuracyScore = 15;
+    // Cut color by accuracy score: the first entry whose minimum the score reaches.
+    // One solid color per band, so neighboring scores never blend into similar shades.
+    private static readonly (int MinScore, Color Color)[] ScoreColors =
+    [
+        (15, Color.white),
+        (13, Color.magenta),
+        (10, Color.cyan),
+        (7, Color.green),
+        (4, new Color(1f, 0.5f, 0f)), // orange
+        (0, Color.red),
+    ];
     // Wall shader properties: base color, and an extra additive color that makes walls glow
     private static readonly int ColorId = Shader.PropertyToID("_Color");
     private static readonly int AddColorId = Shader.PropertyToID("_AddColor");
     private ObjectPool<SVNote> _notePool = null!;
     // The pool forgets notes while they're taken out, so track them to clean up on Dispose
     private readonly List<SVNote> _activeNotes = new List<SVNote>();
+    // The note currently shown in each grid slot (lane, layer), so a new cut there replaces it
+    private readonly Dictionary<(int Lane, int Layer), SVNote> _notesBySlot = new Dictionary<(int Lane, int Layer), SVNote>();
 
     /// <summary>
     /// Zenject calls IInitializable.Initialize on the first frame the object is created a single time
@@ -82,16 +100,17 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
             return;
         }
 
-        Vector3 position = DisplayOrigin + new Vector3(
-            noteData.lineIndex * SlotSpacing,
-            (int)noteData.noteLineLayer * SlotSpacing,
+        Vector3 gridCenter = new Vector3(_config.GridCenterX, _config.GridCenterY, _config.GridCenterZ);
+        Vector3 position = gridCenter + new Vector3(
+            (noteData.lineIndex - GridMiddleLane) * _config.Spacing,
+            ((int)noteData.noteLineLayer - GridMiddleLayer) * _config.Spacing,
             0f);
         // Spin around the axis facing the player, matching the note's cut direction
         Quaternion rotation = Quaternion.Euler(0f, 0f, noteData.cutDirection.RotationAngle()) * _cubeRotation;
 
         Color color = _colorManager.ColorForType(noteData.colorType);
         color.a = DefaultColorAlpha;
-        SVNote note = SpawnNote(position, rotation, color);
+        SVNote note = SpawnNote((noteData.lineIndex, (int)noteData.noteLineLayer), position, rotation, color);
 
         // The live note's cube: same hierarchy as the prefab, so same path
         Transform? liveCube = noteController.transform.Find(_cubePath);
@@ -106,6 +125,34 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
         Vector3 localizedCutNormal = liveCube.InverseTransformDirection(noteCutInfo.cutNormal);
         Vector3 localizedSaberDir = liveCube.InverseTransformDirection(noteCutInfo.saberDir);
         note.SetCut(localizedCutPoint, localizedCutNormal, localizedSaberDir);
+        if (_config.ColorCutsEnabled)
+        {
+            note.SetCutColor(ColorForScore(AccuracyScore(noteCutInfo.cutDistanceToCenter)));
+        }
+        else
+        {
+            note.SetCutColor(CutPlaneColor);
+        }
+    }
+
+    /// <summary>
+    /// The accuracy part of a cut's score (0-15), computed the same way as Beat Saber
+    /// </summary>
+    private static int AccuracyScore(float cutDistanceToCenter)
+    {
+        return Mathf.RoundToInt(MaxAccuracyScore * (1f - Mathf.Clamp01(cutDistanceToCenter / MaxCutDistance)));
+    }
+
+    private static Color ColorForScore(int score)
+    {
+        foreach ((int minScore, Color color) in ScoreColors)
+        {
+            if (score >= minScore)
+            {
+                return color;
+            }
+        }
+        return ScoreColors[ScoreColors.Length - 1].Color;
     }
 
     /// <summary>
@@ -133,9 +180,6 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
     }
 
     /// <summary>
-    /// The material of the wall prefab's translucent core box (StretchableObstacle._obstacleCore)
-    /// </summary>
-    /// <summary>
     /// An opaque material for outline lines. Sprites/Default renders (opaque) here and suits LineRenderer;
     /// falls back to a copy of opaqueFallback.
     /// </summary>
@@ -147,6 +191,9 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
         return material;
     }
 
+    /// <summary>
+    /// The material of the wall prefab's translucent core box (StretchableObstacle._obstacleCore)
+    /// </summary>
     private Material? FindWallCoreMaterial()
     {
         if (_obstaclePrefab == null)
@@ -180,37 +227,57 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
         return string.Join("/", names);
     }
 
-    private SVNote SpawnNote(Vector3 position, Quaternion rotation, Color color)
+    private SVNote SpawnNote((int Lane, int Layer) slot, Vector3 position, Quaternion rotation, Color color)
     {
+        // A new cut in the same slot replaces whatever is still showing there
+        if (_notesBySlot.TryGetValue(slot, out SVNote previous))
+        {
+            DespawnNote(previous);
+        }
+
         SVNote note = _notePool.Get();
         note.Place(position, rotation);
         note.SetColor(color);
-        note.SpawnTime = Time.time;
+        note.SpawnTime = _audioTimeSource.songTime;
+        note.Slot = slot;
         _activeNotes.Add(note);
+        _notesBySlot[slot] = note;
         return note;
     }
 
     public void Tick()
     {
+        // Song time stops while the game is paused, so notes freeze mid-fade instead of disappearing
+        float now = _audioTimeSource.songTime;
+
         // Notes share one lifetime, so they expire in spawn order: stop at the first one still alive
-        while (_activeNotes.Count > 0 && _activeNotes[0].SpawnTime + NoteLifetime < Time.time)
+        while (_activeNotes.Count > 0 && _activeNotes[0].SpawnTime + _config.NoteLifetime < now)
         {
             DespawnNote(_activeNotes[0]);
+        }
+
+        if (_config.FadeEnabled)
+        {
+            foreach (SVNote note in _activeNotes)
+            {
+                note.SetProgress((now - note.SpawnTime) / _config.NoteLifetime);
+            }
         }
     }
 
     private void DespawnNote(SVNote note)
     {
         _activeNotes.Remove(note);
+        _notesBySlot.Remove(note.Slot);
         _notePool.Release(note);
     }
 
     private SVNote CreatePooledNote()
     {
         GameObject copy = UnityEngine.Object.Instantiate(_baseCube);
-        copy.transform.localScale *= NoteScale;
+        copy.transform.localScale *= _config.NoteScale;
         SVNote note = copy.AddComponent<SVNote>();
-        note.Init(_cutPlaneMaterial, _cutLineMaterial, NoteLifetime);
+        note.Init(_cutPlaneMaterial, _cutLineMaterial, _config);
         return note;
     }
 

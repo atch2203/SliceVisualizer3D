@@ -1,0 +1,6 @@
+<bg xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:noNamespaceSchemaLocation='https://monkeymanboy.github.io/BSML-Docs/BSMLSchema.xsd'>
+    <vertical>
+        <toggle-setting text="Enabled" value="enabled" apply-on-change="true"
+                        hover-hint="Show a display note for every cut. Applies from the next map."/>
+    </vertical>
+</bg>

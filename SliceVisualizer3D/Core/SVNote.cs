@@ -14,11 +14,6 @@ internal class SVNote : MonoBehaviour
     // The arrow keeps the prefab's own (white) color
     private static readonly string[] UncoloredParts = ["NoteArrow", "NoteArrowGlow"];
 
-    // How far the cut plane sticks out past the cube, and how thin it is, relative to the cube's size
-    private const float CutPlaneOverhang = 1.5f;
-    private const float CutPlaneThickness = 0.04f;
-    // Outline line width, in world units
-    private const float LineWidth = 0.01f;
     // Pushes the slice outline just outside the cube's faces, so the faces don't hide it
     private const float OutlineInflate = 1.02f;
 
@@ -38,8 +33,12 @@ internal class SVNote : MonoBehaviour
     private MeshRenderer _cutPlaneRenderer = null!;
     // Per-note override of the shared plane material's color, so each plane fades on its own
     private MaterialPropertyBlock _cutPlaneBlock = null!;
+    // The shared plane material's color: its alpha is the plane's opacity when fully visible
     private Color _cutPlaneColor;
-    private float _lifetime;
+    // This note's cut color (plane and lines); the plane keeps _cutPlaneColor's alpha
+    private Color _cutColor;
+    // Outline line width, in world units
+    private float _lineWidth;
     private LineRenderer _planeBorder = null!;
     private LineRenderer _sliceOutline = null!;
     private readonly Vector3[] _cubeCorners = new Vector3[8];
@@ -47,18 +46,23 @@ internal class SVNote : MonoBehaviour
     private readonly List<Vector3> _crossings = new List<Vector3>(6);
 
     /// <summary>
-    /// Time.time when this note was last handed out by the pool
+    /// Song time (seconds, stops while paused) when this note was last handed out by the pool
     /// </summary>
     internal float SpawnTime { get; set; }
 
     /// <summary>
+    /// The display grid slot (lane, layer) this note occupies
+    /// </summary>
+    internal (int Lane, int Layer) Slot { get; set; }
+
+    /// <summary>
     /// Call once, right after adding this component to a fresh copy of the note cube.
     /// Both materials are shared by every note and already carry their colors.
-    /// lifetime is how long, in seconds, the note stays on display before it's despawned.
+    /// Sizes and timing come from config, read once here: changes apply to notes created later (the next map).
     /// </summary>
-    internal void Init(Material cutPlaneMaterial, Material lineMaterial, float lifetime)
+    internal void Init(Material cutPlaneMaterial, Material lineMaterial, PluginConfig config)
     {
-        _lifetime = lifetime;
+        _lineWidth = config.LineWidth;
         _colorControllers = GetComponentsInChildren<MaterialPropertyBlockController>(includeInactive: true)
             .Where(controller => !UncoloredParts.Contains(controller.name))
             .ToArray();
@@ -68,6 +72,7 @@ internal class SVNote : MonoBehaviour
             Plugin.Log.Warn("No CutoutEffect on the note copy; display notes won't dissolve");
         }
         _cutPlaneColor = cutPlaneMaterial.GetColor(ColorId);
+        _cutColor = _cutPlaneColor;
         _cutPlaneBlock = new MaterialPropertyBlock();
 
         Bounds cubeBounds = GetComponent<MeshFilter>().sharedMesh.bounds;
@@ -80,16 +85,16 @@ internal class SVNote : MonoBehaviour
             _cubeCorners[corner] = cubeBounds.center + Vector3.Scale(offset, cubeBounds.extents) * OutlineInflate;
         }
 
-        _cutPlane = CreateCutPlane(cutPlaneMaterial, cubeBounds.size);
+        _cutPlane = CreateCutPlane(cutPlaneMaterial, cubeBounds.size, config.CutPlaneOverhang, config.CutPlaneThickness);
         _cutPlaneRenderer = _cutPlane.GetComponent<MeshRenderer>();
         _planeBorder = CreateLoopLine("CutPlaneBorder", lineMaterial);
         _sliceOutline = CreateLoopLine("SliceOutline", lineMaterial);
     }
 
     /// <summary>
-    /// A thin box through the cube's center
+    /// A thin box through the cube's center. overhang and thickness are relative to the cube's size.
     /// </summary>
-    private Transform CreateCutPlane(Material material, Vector3 cubeSize)
+    private Transform CreateCutPlane(Material material, Vector3 cubeSize, float overhang, float thickness)
     {
         GameObject plane = GameObject.CreatePrimitive(PrimitiveType.Cube);
         plane.name = "CutPlane";
@@ -98,9 +103,9 @@ internal class SVNote : MonoBehaviour
 
         plane.transform.SetParent(transform, worldPositionStays: false);
         plane.transform.localScale = new Vector3(
-            cubeSize.x * CutPlaneOverhang,
-            cubeSize.y * CutPlaneOverhang,
-            cubeSize.z * CutPlaneThickness);
+            cubeSize.x * overhang,
+            cubeSize.y * overhang,
+            cubeSize.z * thickness);
 
         plane.GetComponent<MeshRenderer>().sharedMaterial = material;
 
@@ -118,7 +123,7 @@ internal class SVNote : MonoBehaviour
         var line = lineObject.AddComponent<LineRenderer>();
         line.useWorldSpace = false;
         line.loop = true;
-        line.widthMultiplier = LineWidth;
+        line.widthMultiplier = _lineWidth;
         line.sharedMaterial = material;
         line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         line.receiveShadows = false;
@@ -201,12 +206,12 @@ internal class SVNote : MonoBehaviour
     }
 
     /// <summary>
-    /// Unity calls this every frame while the note is active (never while it waits in the pool)
+    /// Animates the note for progress through its lifetime (0 = just cut, 1 = despawning).
+    /// The controller calls this every frame, from the same clock that decides when to despawn.
     /// </summary>
-    private void Update()
+    internal void SetProgress(float progress)
     {
-        float progress = Mathf.Clamp01((Time.time - SpawnTime) / _lifetime);
-        SetVisibility(VisibilityAt(progress));
+        SetVisibility(VisibilityAt(Mathf.Clamp01(progress)));
     }
 
     /// <summary>
@@ -228,14 +233,24 @@ internal class SVNote : MonoBehaviour
             cutout.SetCutout(1f - visibility);
         }
 
-        Color planeColor = _cutPlaneColor;
-        planeColor.a *= visibility;
+        Color planeColor = _cutColor;
+        planeColor.a = _cutPlaneColor.a * visibility;
         _cutPlaneBlock.SetColor(ColorId, planeColor);
         _cutPlaneRenderer.SetPropertyBlock(_cutPlaneBlock);
 
         // The line shader draws opaque, so thin the lines out instead of fading them
-        _planeBorder.widthMultiplier = LineWidth * visibility;
-        _sliceOutline.widthMultiplier = LineWidth * visibility;
+        _planeBorder.widthMultiplier = _lineWidth * visibility;
+        _sliceOutline.widthMultiplier = _lineWidth * visibility;
+    }
+
+    /// <summary>
+    /// Colors this note's cut plane and outlines (the plane keeps its own opacity)
+    /// </summary>
+    internal void SetCutColor(Color color)
+    {
+        _cutColor = color;
+        _planeBorder.startColor = _planeBorder.endColor = color;
+        _sliceOutline.startColor = _sliceOutline.endColor = color;
     }
 
     internal void HideCut()

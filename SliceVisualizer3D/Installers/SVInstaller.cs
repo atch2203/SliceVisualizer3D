@@ -27,6 +27,12 @@ internal class SVInstaller : Installer
 
     public override void InstallBindings()
     {
+        // Disabled: bind nothing, so no controller exists for this map at all
+        if (!pluginConfig.Enabled)
+        {
+            return;
+        }
+
         BeatmapObjectsInstaller beatmapObjectsInstaller  = Object.FindFirstObjectByType<BeatmapObjectsInstaller>();
         if (beatmapObjectsInstaller == null)
         {
@@ -51,9 +57,6 @@ internal class SVInstaller : Installer
         {
             Plugin.Log.Warn("Obstacle prefab not found; cut planes will be opaque");
         }
-
-        // This allows the same instance of PluginConfig to be injected into in any class anywhere in the plugin
-        Container.BindInstance(pluginConfig).AsSingle();
 
         // This will create a single instance of the type ExampleController and implement its interfaces
         // The BindInterfacesTo shortcut is useful since you don't want to write out and remember every base type:
