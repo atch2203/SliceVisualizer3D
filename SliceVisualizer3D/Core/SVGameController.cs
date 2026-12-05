@@ -111,6 +111,8 @@ internal class SVGameController : IInitializable, ITickable, IDisposable
         Color color = _colorManager.ColorForType(noteData.colorType);
         color.a = DefaultColorAlpha;
         SVNote note = SpawnNote((noteData.lineIndex, (int)noteData.noteLineLayer), position, rotation, color);
+        // Set on every spawn: a pooled note may last have shown the other symbol
+        note.SetDirectional(noteData.cutDirection != NoteCutDirection.Any);
 
         // The live note's cube: same hierarchy as the prefab, so same path
         Transform? liveCube = noteController.transform.Find(_cubePath);

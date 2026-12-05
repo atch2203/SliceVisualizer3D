@@ -13,6 +13,9 @@ internal class SVNote : MonoBehaviour
     private static readonly int ColorId = Shader.PropertyToID("_Color");
     // The arrow keeps the prefab's own (white) color
     private static readonly string[] UncoloredParts = ["NoteArrow", "NoteArrowGlow"];
+    // The copied cube carries both symbols; like the game's ColorNoteVisuals, show only the one that applies
+    private static readonly string[] ArrowParts = ["NoteArrow", "NoteArrowGlow"];
+    private static readonly string[] DotParts = ["NoteCircleGlow"];
 
     // Pushes the slice outline just outside the cube's faces, so the faces don't hide it
     private const float OutlineInflate = 1.02f;
@@ -27,6 +30,8 @@ internal class SVNote : MonoBehaviour
             .ToArray();
 
     private MaterialPropertyBlockController[] _colorControllers = [];
+    private MeshRenderer[] _arrowRenderers = [];
+    private MeshRenderer[] _dotRenderers = [];
     // The game's dissolve effect on the cube and arrow: cutout 0 = solid, 1 = gone
     private CutoutEffect[] _cutoutEffects = [];
     private Transform _cutPlane = null!;
@@ -66,6 +71,9 @@ internal class SVNote : MonoBehaviour
         _colorControllers = GetComponentsInChildren<MaterialPropertyBlockController>(includeInactive: true)
             .Where(controller => !UncoloredParts.Contains(controller.name))
             .ToArray();
+        MeshRenderer[] renderers = GetComponentsInChildren<MeshRenderer>(includeInactive: true);
+        _arrowRenderers = renderers.Where(meshRenderer => ArrowParts.Contains(meshRenderer.name)).ToArray();
+        _dotRenderers = renderers.Where(meshRenderer => DotParts.Contains(meshRenderer.name)).ToArray();
         _cutoutEffects = GetComponentsInChildren<CutoutEffect>(includeInactive: true);
         if (_cutoutEffects.Length == 0)
         {
@@ -258,6 +266,21 @@ internal class SVNote : MonoBehaviour
         _cutPlane.gameObject.SetActive(false);
         _planeBorder.gameObject.SetActive(false);
         _sliceOutline.gameObject.SetActive(false);
+    }
+
+    /// <summary>
+    /// Shows the arrow for a directional note, or the dot for an any-direction note
+    /// </summary>
+    internal void SetDirectional(bool directional)
+    {
+        foreach (MeshRenderer arrow in _arrowRenderers)
+        {
+            arrow.enabled = directional;
+        }
+        foreach (MeshRenderer dot in _dotRenderers)
+        {
+            dot.enabled = !directional;
+        }
     }
 
     internal void SetColor(Color color)
