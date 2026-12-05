@@ -7,7 +7,7 @@
     <PluginId>SliceVisualizer3D</PluginId>
     <PluginName>SliceVisualizer3D</PluginName>
     <Authors>atch2203</Authors>
-    <Version>0.0.1</Version>
+    <Version>0.1.0</Version>
     <GameVersion>1.40.8</GameVersion>
     <Description>3D Slice Visualizer</Description>
     <!--<PluginIcon></PluginIcon>-->
