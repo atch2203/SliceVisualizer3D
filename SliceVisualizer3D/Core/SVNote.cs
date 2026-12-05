@@ -47,6 +47,8 @@ internal class SVNote : MonoBehaviour
     private LineRenderer _planeBorder = null!;
     private LineRenderer _sliceOutline = null!;
     private readonly Vector3[] _cubeCorners = new Vector3[8];
+    // The cube's center, in this note's local space
+    private Vector3 _cubeCenter;
     // Reused every cut to avoid allocating
     private readonly List<Vector3> _crossings = new List<Vector3>(6);
 
@@ -84,6 +86,7 @@ internal class SVNote : MonoBehaviour
         _cutPlaneBlock = new MaterialPropertyBlock();
 
         Bounds cubeBounds = GetComponent<MeshFilter>().sharedMesh.bounds;
+        _cubeCenter = cubeBounds.center;
         for (int corner = 0; corner < 8; corner++)
         {
             Vector3 offset = new Vector3(
@@ -145,17 +148,21 @@ internal class SVNote : MonoBehaviour
     internal void SetCut(Vector3 point, Vector3 normal, Vector3 saberDirection)
     {
         Quaternion planeRotation = Quaternion.LookRotation(normal, saberDirection);
-        _cutPlane.localPosition = point;
+        // Center the square over the slice, not wherever the saber happened to cross
+        // The point on the cut plane closest to the cube's center: step back along the normal by its signed distance
+        Vector3 unitNormal = normal.normalized;
+        Vector3 planeCenter = _cubeCenter - unitNormal * Vector3.Dot(_cubeCenter - point, unitNormal);
+        _cutPlane.localPosition = planeCenter;
         _cutPlane.localRotation = planeRotation;
         _cutPlane.gameObject.SetActive(true);
 
         // Border: the plane's four corners, in order around its edge
         Vector3 half = _cutPlane.localScale * 0.5f;
         _planeBorder.positionCount = 4;
-        _planeBorder.SetPosition(0, point + planeRotation * new Vector3(-half.x, -half.y, 0f));
-        _planeBorder.SetPosition(1, point + planeRotation * new Vector3(half.x, -half.y, 0f));
-        _planeBorder.SetPosition(2, point + planeRotation * new Vector3(half.x, half.y, 0f));
-        _planeBorder.SetPosition(3, point + planeRotation * new Vector3(-half.x, half.y, 0f));
+        _planeBorder.SetPosition(0, planeCenter + planeRotation * new Vector3(-half.x, -half.y, 0f));
+        _planeBorder.SetPosition(1, planeCenter + planeRotation * new Vector3(half.x, -half.y, 0f));
+        _planeBorder.SetPosition(2, planeCenter + planeRotation * new Vector3(half.x, half.y, 0f));
+        _planeBorder.SetPosition(3, planeCenter + planeRotation * new Vector3(-half.x, half.y, 0f));
         _planeBorder.gameObject.SetActive(true);
 
         // Slice outline: where the plane meets the cube's surface
