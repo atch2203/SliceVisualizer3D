@@ -10,7 +10,8 @@
         <Nullable>enable</Nullable>
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
         <EnableFrameworkPathOverride>true</EnableFrameworkPathOverride>
-        <BeatSaberDir>/home/atch2203/school/beatsaber/.home/.local/share/BSManager/BSInstances/1.40.8</BeatSaberDir>
+        <!-- Fallback only: set BeatSaberDir in SliceVisualizer3D.csproj.user (git-ignored) to point at your own game folder -->
+        <BeatSaberDir Condition="'$(BeatSaberDir)' == ''">/home/atch2203/school/beatsaber/.home/.local/share/BSManager/BSInstances/1.40.8</BeatSaberDir>
         <FrameworkPathOverride>$(BeatSaberDir)/Beat Saber_Data/Managed</FrameworkPathOverride>
         <MarkPackageReferencesAsExternallyResolved>false</MarkPackageReferencesAsExternallyResolved>
     </PropertyGroup>
