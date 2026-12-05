@@ -1,98 +1,140 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using UnityEngine;
+using UnityEngine.Pool;
+using Zenject;
 
 namespace SliceVisualizer3D.Core;
 
-using System;
-using UnityEngine;
-using Zenject;
-
-internal class SVGameController : IInitializable, IDisposable
+internal class SVGameController : IInitializable, ITickable, IDisposable
 {
     [Inject]
-    private readonly ColorSchemesSettings colorSchemesSettings = null!;
-    [Inject(Id = "SVNotePrefab")] private GameNoteController _gnc = null!;
-    
-    private readonly List<GameObject> notePool = new List<GameObject>();
-    
-    [SerializeField]
-    private float _defaultColorAlpha = 1f;
-    private static readonly int _colorId = Shader.PropertyToID("_Color");
-    
-    [Inject]
     private readonly ColorManager _colorManager = null!;
-    
-    
+    [Inject]
+    private readonly BeatmapObjectManager _beatmapObjectManager = null!;
+    [Inject(Id = "SVNotePrefab")]
+    private readonly GameNoteController _gameNoteController = null!;
+
+    private const float DefaultColorAlpha = 1f;
+    // Seconds a cut note stays on display
+    private const float NoteLifetime = 1f;
+    // Display grid: bottom-left slot (lane 0, layer 0), above and behind the real note lanes
+    private static readonly Vector3 DisplayOrigin = new Vector3(-0.9f, 2.2f, 4f);
+    private const float SlotSpacing = 0.6f;
+
+    private GameObject _baseCube = null!;
+    // The cube's rotation within the whole prefab: faces the player with a down-pointing arrow
+    private Quaternion _cubeRotation;
+    private ObjectPool<SVNote> _notePool = null!;
+    // The pool forgets notes while they're taken out, so track them to clean up on Dispose
+    private readonly List<SVNote> _activeNotes = new List<SVNote>();
 
     /// <summary>
-    /// Zenject calls IInitializable.Initialize on the first frame the object is created a single time 
+    /// Zenject calls IInitializable.Initialize on the first frame the object is created a single time
     /// </summary>
     public void Initialize()
     {
         Plugin.Log.Info($"{nameof(SVGameController)} initialized");
 
-        var selectedColorScheme = colorSchemesSettings.GetSelectedColorScheme();
-
-        // Logs info about the player's current color scheme
-        Plugin.Log.Info(FormatColorScheme(selectedColorScheme));
-        MeshFilter[] meshfilters = _gnc.gameObject.GetComponentsInChildren<MeshFilter>(includeInactive: true);
-        GameObject cube =  meshfilters.Where(meshFilter => meshFilter.name == "NoteCube").First().gameObject;
-        GameObject newCube = UnityEngine.Object.Instantiate(cube);
-        /*
-        GameObject a = new  GameObject();
-           MeshFilter mf = a.AddComponent<MeshFilter>();
-        mf.sharedMesh = meshfilters.Where(meshFilter => meshFilter.name == "NoteCube").First().sharedMesh;
-        MeshRenderer[] meshRenderers = _gnc.gameObject.GetComponentsInChildren<MeshRenderer>(includeInactive: true);
-        MeshRenderer mr = a.AddComponent<MeshRenderer>();
-        mr.sharedMaterial = meshRenderers.Where(meshFilter => meshFilter.name == "NoteCube").First().sharedMaterial;
-        Plugin.Log.Info(mr.bounds.extents.ToString());
-        //Plugin.Log.Info($"{meshfilters.Where(meshFilter => meshFilter.name == "NormalGameNote").First().transform.parent}");
-        */
-
-        newCube.transform.position = new Vector3(0, 1.5f, 2);
-        newCube.SetActive(true);
-        newCube.transform.Rotate(new Vector3(90, 0, 0));
-
-        string[] exclude = ["NoteArrow", "NoteArrowGlow"];
-        MaterialPropertyBlockController[] _materialPropertyBlockControllers = newCube.gameObject.GetComponentsInChildren<MaterialPropertyBlockController>().Where(mpbc => !exclude.Contains(mpbc.name)).ToArray();
-        Plugin.Log.Info($"block controllers: {_materialPropertyBlockControllers.Length}");
-        
-        // Note arrow vs dot is already copied over in the model
-        Color _noteColor = this._colorManager.ColorForType(ColorType.ColorA);
-        _noteColor.a = this._defaultColorAlpha;
-        foreach (MaterialPropertyBlockController propertyBlockController in _materialPropertyBlockControllers)
+        MeshFilter? noteCubeFilter = _gameNoteController.gameObject
+            .GetComponentsInChildren<MeshFilter>(includeInactive: true)
+            .FirstOrDefault(meshFilter => meshFilter.name == "NoteCube");
+        if (noteCubeFilter == null)
         {
-            propertyBlockController.materialPropertyBlock.SetColor(SVGameController._colorId, _noteColor);
-            propertyBlockController.ApplyChanges();
+            Plugin.Log.Error("NoteCube not found in the note prefab");
+            return;
         }
-        
-        this.notePool.Add(newCube);
+        _baseCube = noteCubeFilter.gameObject;
+        // World rotation, not local: the cube's local turn is cancelled by its parent's, which a copy doesn't have
+        _cubeRotation = _baseCube.transform.rotation;
+
+        _notePool = new ObjectPool<SVNote>(CreatePooledNote, OnGetNote, OnReleaseNote, OnDestroyNote);
+        _beatmapObjectManager.noteWasCutEvent += OnNoteCut;
+    }
+
+    private void OnNoteCut(NoteController noteController, in NoteCutInfo noteCutInfo)
+    {
+        NoteData noteData = noteController.noteData;
+        // Bombs are cut too, but have no note color
+        if (noteData.colorType == ColorType.None)
+        {
+            return;
+        }
+
+        Vector3 position = DisplayOrigin + new Vector3(
+            noteData.lineIndex * SlotSpacing,
+            (int)noteData.noteLineLayer * SlotSpacing,
+            0f);
+        // Spin around the axis facing the player, matching the note's cut direction
+        Quaternion rotation = Quaternion.Euler(0f, 0f, noteData.cutDirection.RotationAngle()) * _cubeRotation;
+
+        Color color = _colorManager.ColorForType(noteData.colorType);
+        color.a = DefaultColorAlpha;
+        SpawnNote(position, rotation, color);
+    }
+
+    private SVNote SpawnNote(Vector3 position, Quaternion rotation, Color color)
+    {
+        SVNote note = _notePool.Get();
+        note.Place(position, rotation);
+        note.SetColor(color);
+        note.SpawnTime = Time.time;
+        _activeNotes.Add(note);
+        return note;
+    }
+
+    public void Tick()
+    {
+        // Notes share one lifetime, so they expire in spawn order: stop at the first one still alive
+        while (_activeNotes.Count > 0 && _activeNotes[0].SpawnTime + NoteLifetime < Time.time)
+        {
+            DespawnNote(_activeNotes[0]);
+        }
+    }
+
+    private void DespawnNote(SVNote note)
+    {
+        _activeNotes.Remove(note);
+        _notePool.Release(note);
+    }
+
+    private SVNote CreatePooledNote()
+    {
+        GameObject copy = UnityEngine.Object.Instantiate(_baseCube);
+        SVNote note = copy.AddComponent<SVNote>();
+        note.Init();
+        return note;
+    }
+
+    // Pooled notes stay hidden until handed out. Animation state resets will go here too.
+    private void OnGetNote(SVNote note)
+    {
+        note.gameObject.SetActive(true);
+    }
+
+    private void OnReleaseNote(SVNote note)
+    {
+        note.gameObject.SetActive(false);
+    }
+
+    private void OnDestroyNote(SVNote note)
+    {
+        UnityEngine.Object.Destroy(note.gameObject);
     }
 
     /// <summary>
-    /// Zenject calls IDisposable.Dispose when, in this case, the application unloads
+    /// Zenject calls IDisposable.Dispose when, in this case, the map unloads
     /// </summary>
     public void Dispose()
     {
-        foreach (var go in notePool)
+        _beatmapObjectManager.noteWasCutEvent -= OnNoteCut;
+        foreach (SVNote note in _activeNotes.ToArray())
         {
-            UnityEngine.Object.Destroy(go);
+            DespawnNote(note);
         }
+        // Destroys every note now sitting in the pool
+        _notePool?.Clear();
         Plugin.Log.Debug($"{nameof(SVGameController)} disposed");
     }
-
-    private static string FormatColorScheme(ColorScheme colorScheme) =>
-        "Displaying the currently selected color scheme:\n" +
-        "--------------|-------------------\n" +
-        $"Left Saber:    {ToRGBString(colorScheme.saberAColor)}\n" +
-        $"Right Saber:   {ToRGBString(colorScheme.saberBColor)}\n" +
-        $"Walls Color:   {ToRGBString(colorScheme.obstaclesColor)}\n" +
-        $"Env Color A:   {ToRGBString(colorScheme.environmentColor0)}\n" +
-        $"Env Color B:   {ToRGBString(colorScheme.environmentColor1)}\n" +
-        $"Env Color W:   {ToRGBString(colorScheme.environmentColorW)}\n" +
-        $"Boost Color A: {ToRGBString(colorScheme.environmentColor0Boost)}\n" +
-        $"Boost Color B: {ToRGBString(colorScheme.environmentColor1Boost)}\n" +
-        $"Boost Color W: {ToRGBString(colorScheme.environmentColorWBoost)}";
-
-    private static string ToRGBString(Color color) => $"{color.r:F3}, {color.g:F3}, {color.b:F3}";
 }

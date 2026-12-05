@@ -1,6 +1,9 @@
+using System;
 using System.Reflection;
+using IPA.Logging.Printers;
 using SliceVisualizer3D.Core;
 using Zenject;
+using Object = UnityEngine.Object;
 
 namespace SliceVisualizer3D.Installers;
 
@@ -16,7 +19,6 @@ namespace SliceVisualizer3D.Installers;
 internal class SVInstaller : Installer
 {
     private readonly PluginConfig pluginConfig;
-    private GameNoteController prefab = null!;
 
     public SVInstaller(PluginConfig pluginConfig)
     {
@@ -25,8 +27,22 @@ internal class SVInstaller : Installer
 
     public override void InstallBindings()
     {
-        BeatmapObjectsInstaller boi  = BeatmapObjectsInstaller.FindFirstObjectByType<BeatmapObjectsInstaller>();
-        prefab = (GameNoteController) boi.GetType().GetField("_normalBasicNotePrefab", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(boi);
+        BeatmapObjectsInstaller beatmapObjectsInstaller  = Object.FindFirstObjectByType<BeatmapObjectsInstaller>();
+        if (beatmapObjectsInstaller == null)
+        {
+            Plugin.Log.Error("No BeatmapObjectsInstaller found, something is seriously wrong!");
+            return;
+        }
+
+        Type beatmapObjectsType = beatmapObjectsInstaller.GetType();
+        if (beatmapObjectsType == null) return;
+        FieldInfo? prefabOptional = beatmapObjectsType.GetField("_normalBasicNotePrefab", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (prefabOptional == null)
+        {
+            Plugin.Log.Error("Prefab optional field not found!");
+            return;
+        }
+        GameNoteController prefab = (GameNoteController) prefabOptional.GetValue(beatmapObjectsInstaller);
         
         // This allows the same instance of PluginConfig to be injected into in any class anywhere in the plugin
         Container.BindInstance(pluginConfig).AsSingle();
